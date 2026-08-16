@@ -111,12 +111,6 @@ compound-file reader and the COM interop still work after a change.
 | `csharp/CompoundFile.cs` | minimal OLE compound file reader |
 | `csharp/MainForm.cs` | WinForms UI, worker thread, log plumbing |
 | `csharp/Tests.cs` | test harness for the destructive logic |
-| `tools/MakeIcon.cs` | PNG → ICO converter for the app icon |
-| `python-reference/` | the original Python implementation, kept as a reference |
-
-`python-reference/` is not the shipped app. It's the same algorithm with 41
-unit tests, and the C# compound-file reader was cross-checked against it — both
-report identical pinned counts and identical resolved pinned paths.
 
 ## License
 

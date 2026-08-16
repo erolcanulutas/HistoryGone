@@ -28,20 +28,17 @@ Note that `csharp\Tests.cs` is deliberately left out — it has its own `Main`.
 
 ## The icon
 
-`HistoryGone.ico` is generated from `HistoryGoneLogo.png` by `tools\MakeIcon.cs`.
-Rebuild it after changing the logo:
+`HistoryGone.ico` is checked in, converted from `HistoryGoneLogo.png`. It holds
+seven sizes (16/24/32/48/64/128/256): the first six as 32-bit BMP entries, which
+every Windows shell understands, and 256×256 as an embedded PNG, which is how
+large icons have been packed since Vista. Regenerate it with any PNG → ICO
+converter that produces the same spread if the logo ever changes.
 
-```
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:exe /out:MakeIcon.exe /reference:System.dll /reference:System.Drawing.dll tools\MakeIcon.cs
-MakeIcon.exe HistoryGoneLogo.png HistoryGone.ico
-```
-
-It writes seven sizes (16/24/32/48/64/128/256). The first six are stored as
-32-bit BMP entries, which every Windows shell understands; 256×256 is stored as
-an embedded PNG, which is how large icons have been packed since Vista. Note
-that `System.Drawing.Icon` cannot read PNG-compressed entries, so verifying the
-256 size means parsing the `.ico` directory directly rather than trusting a
-round-trip through GDI+.
+One gotcha when checking the result: `System.Drawing.Icon` cannot read
+PNG-compressed entries and silently falls back to the next size down, so it will
+report 128×128 for a 256 request even on a perfectly good file. Verify the large
+size by parsing the `.ico` directory rather than trusting a round-trip through
+GDI+.
 
 ### Window and taskbar icon
 
@@ -90,7 +87,6 @@ Related trap:
 | `csharp\SelfTest.cs` | `--selftest`: read-only check against real jump lists |
 | `csharp\AssemblyInfo.cs` | Name and version shown in the exe's file properties |
 | `csharp\Tests.cs` | Test harness for the destructive logic |
-| `tools\MakeIcon.cs` | PNG → ICO converter for the app icon |
 
 ## Tests
 
@@ -155,39 +151,26 @@ Two limits worth knowing:
 - A jump list that Explorer holds open at that moment reads as unreadable and is
   kept. Re-running usually clears it; "Restart Explorer when done" helps.
 
-## `python-reference\`
+## Why C#, not Python
 
-The original Python implementation, kept as a reference. Same algorithm, with
-41 unit tests:
-
-```
-cd python-reference
-python -m unittest test_cleaner
-```
-
-It needs `olefile` (`pip install olefile`). The C# compound-file reader was
-cross-checked against it: both report identical pinned counts and identical
-resolved pinned paths for every jump list on this machine.
-
-It is not the shipped app. Packaging it with PyInstaller was abandoned after
-repeated launch failures — see below.
-
-## Why not PyInstaller
-
-The Python build was packaged two ways and neither worked out:
+This started as a Python/Tkinter app packaged with PyInstaller, and neither
+packaging mode worked out:
 
 - `--onefile` failed intermittently at launch with `Failed to load Python DLL
   '...\Temp\_MEI179802\python313.dll'. LoadLibrary: The specified module could
   not be found.` A one-file PyInstaller exe is a self-extracting archive that
   unpacks the interpreter to `%TEMP%` on every launch, and that step is what
   broke. UPX (not installed), low disk space (327 GB free), and stale `_MEI`
-  folders were each tested and ruled out; the failure never reproduced on demand,
-  which made it impossible to fix with confidence.
+  folders were each tested and ruled out; the failure never reproduced on
+  demand, which made it impossible to fix with confidence.
 - `--onedir` was reliable — no unpack step — but ships a folder of ~950 files
   next to the exe, which isn't portable in any useful sense.
 
-The C# build sidesteps the whole problem: there is no interpreter to unpack, so
-the failure mode does not exist. It also starts in about a second instead of
-five or six, and runs as one process instead of a bootstrap plus a child.
-Verified with 15 consecutive launches — zero failures, zero `%TEMP%` folders
-created.
+C# sidesteps the whole problem: no interpreter to unpack, so the failure mode
+does not exist. It also starts in about a second instead of five or six, and
+runs as one process instead of a bootstrap plus a child.
+
+The Python version is gone from the tree, but `CompoundFile.cs` was cross-checked
+against it while both existed — the Python implementation used `olefile` to read
+the same jump lists, and the two agreed on pinned counts and on every resolved
+pinned path. If you need it, it is in the history: `git show 80dcc8d:python-reference/cleaner.py`.
