@@ -1,0 +1,16 @@
+# Build output — the exe ships as a release asset, not in the tree.
+*.exe
+RunTests.exe
+MakeIcon.exe
+
+# PyInstaller leftovers from the abandoned Python packaging
+build/
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.pyc
+
+# Local scratch: screenshots taken while debugging
+error.png
