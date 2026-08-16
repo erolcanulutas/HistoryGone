@@ -1,0 +1,2 @@
+# HistoryGone
+Clears recent History.
