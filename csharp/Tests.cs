@@ -33,6 +33,10 @@ namespace HistoryGone
             KeepPinnedLeavesCustomDestinationsAlone();
             KeepPinnedDeletesPinFreeJumpLists();
             UnreadableJumpListIsKept();
+            ShortFinalSectorIsParsed();
+            ShortFinalSectorDoesNotAbortTheRun();
+            ChainPastEndOfFileIsKept();
+            EmptyDestListCountsAsPinFree();
             NormalizeFoldsCaseAndSeparators();
             UnknownAppKeepsWholeFile();
             DestListWalkerParsesSyntheticEntries();
@@ -269,6 +273,73 @@ namespace HistoryGone
             });
         }
 
+        private static void ShortFinalSectorIsParsed()
+        {
+            Check("jump list ending mid-sector still parses", delegate
+            {
+                Directory.CreateDirectory(Auto);
+                string file = Path.Combine(Auto, "cut.automaticDestinations-ms");
+
+                WriteJumpList(file, 2, true);
+                int cut = JumpList.PinnedEntryCount(file);
+                Assert(cut == 2, "pins miscounted in a file that ends mid-sector: " + cut);
+
+                WriteJumpList(file, 2, false);   // the same list, padded out
+                int padded = JumpList.PinnedEntryCount(file);
+                Assert(padded == 2, "pins miscounted in a padded file: " + padded);
+            });
+        }
+
+        private static void ShortFinalSectorDoesNotAbortTheRun()
+        {
+            Check("jump list ending mid-sector is cleaned, not fatal", delegate
+            {
+                MakeFiles(_recent, "a.lnk");
+                Directory.CreateDirectory(Auto);
+                WriteJumpList(Path.Combine(Auto, "cut.automaticDestinations-ms"), 0, true);
+                AssertResult(Run(JumpMode.KeepPinned, false), 2, 0, 0, 0);
+            });
+        }
+
+        private static void ChainPastEndOfFileIsKept()
+        {
+            Check("jump list whose chain leaves the file is kept", delegate
+            {
+                Directory.CreateDirectory(Auto);
+                string file = Path.Combine(Auto, "broken.automaticDestinations-ms");
+                WriteJumpList(file, 0, true);
+
+                // Point the DestList's third link at a sector that isn't there.
+                byte[] data = File.ReadAllBytes(file);
+                Array.Copy(BitConverter.GetBytes((uint)999), 0, data, 512 + 4 * 4, 4);
+                File.WriteAllBytes(file, data);
+
+                Assert(JumpList.PinnedEntryCount(file) == -1,
+                       "a chain running off the end must read as unreadable");
+                AssertResult(Run(JumpMode.KeepPinned, false), 0, 0, 1, 0);
+                Assert(Logged("kept (unreadable, not risking pins)"), "missing explanation");
+            });
+        }
+
+        private static void EmptyDestListCountsAsPinFree()
+        {
+            Check("empty DestList stream counts as pin free", delegate
+            {
+                Directory.CreateDirectory(Auto);
+                string file = Path.Combine(Auto, "cleared.automaticDestinations-ms");
+                WriteJumpList(file, 0, true);
+
+                // Windows keeps the stream but zeroes its length once an app's
+                // list is cleared: size 0 in the DestList directory entry.
+                byte[] data = File.ReadAllBytes(file);
+                Array.Copy(BitConverter.GetBytes((ulong)0), 0, data, 1024 + DirEntry + 0x78, 8);
+                File.WriteAllBytes(file, data);
+
+                Assert(JumpList.PinnedEntryCount(file) == 0, "an empty DestList read as pinned");
+                AssertResult(Run(JumpMode.KeepPinned, false), 1, 0, 0, 0);
+            });
+        }
+
         private static void UnknownAppKeepsWholeFile()
         {
             Check("unknown app keeps the whole file", delegate
@@ -359,6 +430,83 @@ namespace HistoryGone
                 if (trailer > 0) output.Write(new byte[trailer], 0, trailer);
             }
             return output.ToArray();
+        }
+
+        /// <summary>
+        /// A compound file shaped like a real jump list: 512-byte sectors and a
+        /// DestList too big for the mini stream, so it lives in the FAT chain.
+        /// With <paramref name="truncate"/> the file stops at the end of the
+        /// stream's real bytes, the way Windows writes them, leaving its last
+        /// sector short; otherwise it is padded out to a whole sector.
+        /// </summary>
+        private static void WriteJumpList(string path, int pinnedCount, bool truncate)
+        {
+            const int sectorSize = 512;
+            const int entryCount = 30;   // enough bytes to miss the mini-stream cutoff
+            const int fatSector = 0, dirSector = 1, firstStreamSector = 2;
+
+            var pins = new int[entryCount];
+            var names = new string[entryCount];
+            for (int i = 0; i < entryCount; i++)
+            {
+                pins[i] = i < pinnedCount ? i : -1;
+                names[i] = @"C:\entry" + i;
+            }
+            byte[] stream = MakeDestList(pins, names, 4);
+            Assert(stream.Length >= 4096, "fixture must be too big for the mini stream");
+
+            int streamSectors = (stream.Length + sectorSize - 1) / sectorSize;
+            int lastSector = firstStreamSector + streamSectors - 1;
+            var data = new byte[(lastSector + 2) * sectorSize];   // header, then the sectors
+
+            byte[] signature = { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
+            Array.Copy(signature, data, signature.Length);
+            Array.Copy(BitConverter.GetBytes((ushort)9), 0, data, 0x1E, 2);   // 512-byte sectors
+            Array.Copy(BitConverter.GetBytes((ushort)6), 0, data, 0x20, 2);   // 64-byte mini
+            Array.Copy(BitConverter.GetBytes((uint)1), 0, data, 0x2C, 4);     // 1 FAT sector
+            Array.Copy(BitConverter.GetBytes((uint)dirSector), 0, data, 0x30, 4);
+            Array.Copy(BitConverter.GetBytes((uint)4096), 0, data, 0x38, 4);  // mini cutoff
+            Array.Copy(BitConverter.GetBytes(0xFFFFFFFE), 0, data, 0x3C, 4);  // no mini FAT
+            Array.Copy(BitConverter.GetBytes(0xFFFFFFFE), 0, data, 0x44, 4);  // no DIFAT
+            Array.Copy(BitConverter.GetBytes((uint)fatSector), 0, data, 0x4C, 4);
+
+            int fat = (fatSector + 1) * sectorSize;
+            for (int i = 0; i < sectorSize / 4; i++)
+                Array.Copy(BitConverter.GetBytes(0xFFFFFFFF), 0, data, fat + i * 4, 4);
+            Array.Copy(BitConverter.GetBytes(0xFFFFFFFD), 0, data, fat, 4);       // FATSECT
+            Array.Copy(BitConverter.GetBytes(0xFFFFFFFE), 0, data, fat + 4, 4);   // dir: end
+            for (int s = firstStreamSector; s < lastSector; s++)
+                Array.Copy(BitConverter.GetBytes((uint)(s + 1)), 0, data, fat + s * 4, 4);
+            Array.Copy(BitConverter.GetBytes(0xFFFFFFFE), 0, data, fat + lastSector * 4, 4);
+
+            int dir = (dirSector + 1) * sectorSize;
+            WriteDirEntry(data, dir, "Root Entry", 5, 0xFFFFFFFE, 0);
+            WriteDirEntry(data, dir + DirEntry, "DestList", 2, firstStreamSector,
+                          (ulong)stream.Length);
+
+            int at = (firstStreamSector + 1) * sectorSize;
+            Array.Copy(stream, 0, data, at, stream.Length);
+
+            if (truncate)
+            {
+                var cut = new byte[at + stream.Length];
+                Array.Copy(data, cut, cut.Length);
+                data = cut;
+            }
+            File.WriteAllBytes(path, data);
+        }
+
+        private const int DirEntry = 128;
+
+        private static void WriteDirEntry(byte[] data, int at, string name, byte type,
+                                          uint start, ulong size)
+        {
+            byte[] encoded = Encoding.Unicode.GetBytes(name);
+            Array.Copy(encoded, 0, data, at, encoded.Length);
+            Array.Copy(BitConverter.GetBytes((ushort)(encoded.Length + 2)), 0, data, at + 0x40, 2);
+            data[at + 0x42] = type;
+            Array.Copy(BitConverter.GetBytes(start), 0, data, at + 0x74, 4);
+            Array.Copy(BitConverter.GetBytes(size), 0, data, at + 0x78, 8);
         }
 
         /// <summary>A valid but completely empty compound file.</summary>

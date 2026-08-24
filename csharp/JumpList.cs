@@ -52,25 +52,42 @@ namespace HistoryGone
             entries = null;
             headerPinned = 0;
 
-            using (CompoundFile file = CompoundFile.TryOpen(path))
+            try
             {
-                if (file == null) return DestStatus.Unreadable;
-                if (!file.HasStream("DestList"))
+                using (CompoundFile file = CompoundFile.TryOpen(path))
                 {
-                    // A compound file with no streams whatsoever holds no
-                    // entries, so there is nothing pinned in it.
-                    return file.EntryCount == 0 ? DestStatus.Empty : DestStatus.Unreadable;
+                    if (file == null) return DestStatus.Unreadable;
+                    if (!file.HasStream("DestList"))
+                    {
+                        // A compound file with no streams whatsoever holds no
+                        // entries, so there is nothing pinned in it.
+                        return file.EntryCount == 0 ? DestStatus.Empty : DestStatus.Unreadable;
+                    }
+
+                    byte[] data = file.ReadStream("DestList");
+                    if (data == null) return DestStatus.Unreadable;
+
+                    // Windows leaves the DestList stream in place but empty once
+                    // an app's jump list is cleared. No bytes means no entries,
+                    // so there is nothing pinned to protect.
+                    if (data.Length == 0) return DestStatus.Empty;
+                    if (data.Length < HeaderLength) return DestStatus.Unreadable;
+
+                    uint version = BitConverter.ToUInt32(data, 0);
+                    uint count = BitConverter.ToUInt32(data, 4);
+                    headerPinned = (int)BitConverter.ToUInt32(data, 8);
+
+                    entries = Walk(data, version, count);
+                    return entries == null ? DestStatus.Unreadable : DestStatus.Ok;
                 }
-
-                byte[] data = file.ReadStream("DestList");
-                if (data == null || data.Length < HeaderLength) return DestStatus.Unreadable;
-
-                uint version = BitConverter.ToUInt32(data, 0);
-                uint count = BitConverter.ToUInt32(data, 4);
-                headerPinned = (int)BitConverter.ToUInt32(data, 8);
-
-                entries = Walk(data, version, count);
-                return entries == null ? DestStatus.Unreadable : DestStatus.Ok;
+            }
+            catch (Exception)
+            {
+                // A container we can't walk is one file to leave alone, not a
+                // reason to abandon the run: the caller keeps it for its pins.
+                entries = null;
+                headerPinned = 0;
+                return DestStatus.Unreadable;
             }
         }
 

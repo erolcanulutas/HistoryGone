@@ -117,14 +117,34 @@ namespace HistoryGone
 
         // -- internals -------------------------------------------------------
 
-        private int SectorOffset(uint sector)
+        /// <summary>
+        /// Where a sector starts, and how many of its bytes the file holds.
+        ///
+        /// Sectors are meant to be whole, but Windows writes jump lists that
+        /// stop where the last stream stops instead of padding out to the
+        /// sector boundary: a 15362-byte DestList leaves 2 bytes of a 512-byte
+        /// sector and the file ends right there. So a short *final* sector is
+        /// normal. A sector starting past the end is not, and still throws.
+        /// </summary>
+        private int SectorSpan(uint sector, out int offset)
         {
             // The 512-byte header is padded out to a full sector, so sector N
             // always begins at (N + 1) * sectorSize.
-            long offset = ((long)sector + 1) * _sectorSize;
-            if (offset < 0 || offset + _sectorSize > _data.Length)
+            long at = ((long)sector + 1) * _sectorSize;
+            if (at < 0 || at >= _data.Length)
                 throw new InvalidDataException("sector past end of file");
-            return (int)offset;
+            offset = (int)at;
+            long available = _data.Length - at;
+            return available < _sectorSize ? (int)available : _sectorSize;
+        }
+
+        /// <summary>Start of a sector that has to be complete - the FAT's own.</summary>
+        private int SectorOffset(uint sector)
+        {
+            int offset;
+            if (SectorSpan(sector, out offset) < _sectorSize)
+                throw new InvalidDataException("truncated sector");
+            return offset;
         }
 
         private uint[] ReadFat()
@@ -181,8 +201,11 @@ namespace HistoryGone
                 int guard = 0;
                 while (sector < EndOfChain && guard++ < MaxChainSectors)
                 {
-                    output.Write(_data, SectorOffset(sector), _sectorSize);
+                    int offset;
+                    int length = SectorSpan(sector, out offset);
+                    output.Write(_data, offset, length);
                     if (size >= 0 && output.Length >= size) break;
+                    if (length < _sectorSize) break;   // the file stopped here
                     if (sector >= _fat.Length) break;
                     sector = _fat[sector];
                 }

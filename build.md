@@ -100,9 +100,10 @@ RunTests.exe
 ```
 
 Every test points `%APPDATA%` at a throwaway folder, so the real Recent folder is
-never touched. 16 tests covering dry runs, deletion counts, `desktop.ini`
-protection, subdirectory safety, the three jump-list modes, pin protection, and
-the DestList walker against synthetic v1/v3/v4 streams plus malformed ones.
+never touched. 20 tests covering dry runs, deletion counts, `desktop.ini`
+protection, subdirectory safety, the three jump-list modes, pin protection,
+containers that end mid-sector or run off the end, and the DestList walker
+against synthetic v1/v3/v4 streams plus malformed ones.
 
 **Self-check** — the shipped exe, run read-only against this machine's real
 jump lists:
@@ -141,6 +142,18 @@ shell reports.
 `StgOpenStorage`, because that API demands a sharing mode Explorer won't grant
 while it has the file open. The file is small; it's read into memory and walked
 there.
+
+One thing the compound-file spec says and Windows doesn't do: **the last sector
+of a jump list is usually short.** The file stops where its last stream stops
+instead of being padded out to a sector boundary — a 15362-byte `DestList` ends
+2 bytes into a 512-byte sector, and so does the file. A reader that insists on
+whole sectors throws `sector past end of file` on perfectly good jump lists, so
+`SectorSpan` clamps the final sector to what is actually there. Only a sector
+that *starts* past the end is treated as corruption.
+
+Whatever it decides, a container it cannot walk is one file to skip — never a
+reason to abandon the run. `JumpList.ReadEntries` catches parse failures and
+reports `Unreadable`, which keeps the file for its pins.
 
 Two limits worth knowing:
 
